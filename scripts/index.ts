@@ -36,6 +36,7 @@ const COMMUNITY_REPOS: GitRepoUrl[] = [
   'https://github.com/nwo122383/sonos-webapp',
   'https://github.com/RandomDebugGuy/DeskThing-GMP',
   'https://github.com/acidkill/DeskThing-ClaudeStatus',
+  'https://github.com/thomasya/hid-thing',
 ]
 
 const ensureCLIDownload = async () => {
