@@ -20,6 +20,9 @@ function cleanMetadata(value: string | undefined): string {
   return /^(nothing|none|unknown)$/i.test(text) ? "" : text;
 }
 
+const DEFAULT_SKIP_SECONDS = 15;
+const PENDING_SEEK_MS = 2000;
+
 export class MediaStore {
   private static instance: MediaStore;
   private player: NowPlayingType;
@@ -54,6 +57,11 @@ export class MediaStore {
   private lastWmpSongId = "";
   private lastWmpPlaying = false;
   private lastWmpSendAt = 0;
+
+  // Last requested position, used until the player reports it back.
+  private pendingSeek:
+    | { songId: string | undefined; positionMs: number; requestedAt: number }
+    | undefined;
 
   private volumeTimeout: NodeJS.Timeout | null = null;
 
@@ -497,10 +505,8 @@ export class MediaStore {
   }
 
   public handleFastForward(data: { amount: number | undefined }): void {
-    if (this.mediaMonkeyOwnsPlayback) {
-      void this.sendMediaMonkeyCommand("seek", data.amount || 0);
-    } else if (this.wmpOwnsPlayback) {
-      void this.sendWmpCommand("seek", data.amount || 0);
+    if (this.mediaMonkeyOwnsPlayback || this.wmpOwnsPlayback) {
+      this.skipBy(data.amount || DEFAULT_SKIP_SECONDS);
     } else if (!this.jriverOwnsPlayback) {
       this.player.seekTo(data.amount || 0);
     }
@@ -547,20 +553,46 @@ export class MediaStore {
   }
 
   public handleRewind(data: { amount: number | undefined }): void {
-    if (this.mediaMonkeyOwnsPlayback) {
-      void this.sendMediaMonkeyCommand("seek", data.amount || 0);
-    } else if (this.wmpOwnsPlayback) {
-      void this.sendWmpCommand("seek", data.amount || 0);
+    if (this.mediaMonkeyOwnsPlayback || this.wmpOwnsPlayback) {
+      this.skipBy(-(data.amount || DEFAULT_SKIP_SECONDS));
     } else if (!this.jriverOwnsPlayback) {
       this.player.seekTo(data.amount || 0);
     }
   }
 
-  public handleSeek(data: { positionMs: number }): void {
+  /** Moves MediaMonkey or Windows Media Player relative to its position. */
+  private skipBy(seconds: number): void {
+    const song = this.nowPlayingInfo;
+    let positionMs = song?.trackProgress ?? 0;
+
+    // A quick second press must start from the first target, not from a
+    // position the player reported before it had moved.
+    const pending = this.pendingSeek;
+    const elapsedMs = pending ? Date.now() - pending.requestedAt : 0;
+    if (pending && pending.songId === song?.id && elapsedMs < PENDING_SEEK_MS) {
+      positionMs = pending.positionMs + (song?.isPlaying ? elapsedMs : 0);
+    }
+
+    const targetMs = Math.max(0, positionMs + seconds * 1000);
+    this.seekPlayer(Math.min(targetMs, song?.trackDuration || targetMs));
+  }
+
+  private seekPlayer(positionMs: number): void {
+    this.pendingSeek = {
+      songId: this.nowPlayingInfo?.id,
+      positionMs,
+      requestedAt: Date.now(),
+    };
     if (this.mediaMonkeyOwnsPlayback) {
-      void this.sendMediaMonkeyCommand("seek", data.positionMs);
-    } else if (this.wmpOwnsPlayback) {
-      void this.sendWmpCommand("seek", data.positionMs);
+      void this.sendMediaMonkeyCommand("seek", positionMs);
+    } else {
+      void this.sendWmpCommand("seek", positionMs);
+    }
+  }
+
+  public handleSeek(data: { positionMs: number }): void {
+    if (this.mediaMonkeyOwnsPlayback || this.wmpOwnsPlayback) {
+      this.seekPlayer(data.positionMs);
     } else if (!this.jriverOwnsPlayback) {
       this.player.seekTo(data.positionMs);
     }
