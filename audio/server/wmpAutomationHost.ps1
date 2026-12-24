@@ -211,7 +211,7 @@ function Send-WmpCommand {
       'next' { $controls.next() }
       'previous' { $controls.previous() }
       'stop' { $controls.stop() }
-      'seek' { $controls.currentPosition = [math]::Max(0, $PositionMs) / 1000 }
+      'seek' { $controls.currentPosition = [double]([math]::Max(0, $PositionMs)) / 1000 }
       default { return $false }
     }
     return $true
