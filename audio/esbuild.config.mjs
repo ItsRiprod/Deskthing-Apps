@@ -15,10 +15,8 @@ const loudnessExeDest = path.resolve(
 );
 
 const bridgeFiles = [
-  "jriverAutomationBridge.ps1",
-  "jriverAutomationHost.ps1",
-  "mediaMonkeyAutomationHost.ps1",
-  "wmpAutomationHost.ps1",
+  "windowsMediaBridge.ps1",
+  "localArtwork.ps1",
 ];
 
 export default {

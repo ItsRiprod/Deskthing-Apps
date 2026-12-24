@@ -1,10 +1,65 @@
 import { existsSync, mkdirSync, writeFile, readdirSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
+import { promisify } from 'node:util';
 import { fileExtension, imagesDir } from "./settings"
 import fs from 'node:fs/promises'
+import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { createHash } from 'node:crypto';
 
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+const executeFile = promisify(execFile);
+const localArtworkCache = new Map<string, {
+    result: Promise<string | undefined>;
+    expiresAt: number;
+}>();
+let localArtworkGeneration = 0;
+
+export function clearLocalArtworkCache(): void {
+    localArtworkGeneration++;
+    localArtworkCache.clear();
+}
+
+/** Extract only the exact playing file; stat changes invalidate both hits and misses. */
+export async function saveLocalArtwork(mediaPath: string, fileName: string): Promise<string | undefined> {
+    if (process.platform !== 'win32') return;
+    const generation = localArtworkGeneration;
+    let localPath: string;
+    try { localPath = mediaPath.startsWith('file:') ? fileURLToPath(mediaPath) : mediaPath; }
+    catch { return; }
+    if (!/^[a-z]:[\\/]/i.test(localPath) || /[\x00-\x1f]/.test(localPath)) return;
+    try {
+        const info = await fs.stat(localPath);
+        if (generation !== localArtworkGeneration || !info.isFile()) return;
+        const key = JSON.stringify([localPath, info.mtimeMs, info.size, fileName]);
+        const cached = localArtworkCache.get(key);
+        if (cached && Date.now() < cached.expiresAt) return cached.result;
+        const task = (async () => {
+            try {
+                const script = fileURLToPath(new URL('./localArtwork.ps1', import.meta.url));
+                const { stdout } = await executeFile('powershell.exe', [
+                    '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'RemoteSigned',
+                    '-File', script, '-MediaPath', localPath,
+                ], { windowsHide: true, timeout: 8000, maxBuffer: 6 * 1024 * 1024, encoding: 'utf8' });
+                const data: unknown = JSON.parse(stdout.trim());
+                if (generation !== localArtworkGeneration || typeof data !== 'string' ||
+                    !data.startsWith('data:image/png;base64,')) return;
+                const imageHash = createHash('sha256').update(data).digest('hex').slice(0, 12);
+                return await saveImage(data, `${fileName}-${imageHash}`);
+            } catch { return; }
+        })();
+        const entry = { result: task, expiresAt: Infinity };
+        localArtworkCache.set(key, entry);
+        void task.then((thumbnail) => {
+            // A timeout or temporarily unavailable decoder must recover without
+            // retrying native extraction on every progression update.
+            if (!thumbnail) entry.expiresAt = Date.now() + 60_000;
+        });
+        while (localArtworkCache.size > 32) localArtworkCache.delete(localArtworkCache.keys().next().value!);
+        return task;
+    } catch { return; }
+}
+
 export const saveImage = async (imageData: string, fileName: string): Promise<string | undefined> => {
     // Check if it's a URL - written by DannyTheHeretic (thank you)
     if (imageData.startsWith('http://') || imageData.startsWith('https://') || imageData.startsWith('file://')) {
