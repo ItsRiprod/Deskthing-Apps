@@ -66,6 +66,7 @@ type BridgeResponse = Partial<WindowsMediaTimeline> & {
 };
 
 type PendingRequest = {
+  command: string;
   child: ChildProcessWithoutNullStreams;
   resolve: (response: BridgeResponse) => void;
   timeout: NodeJS.Timeout;
@@ -79,6 +80,8 @@ export class WindowsMediaBridge {
   private stopped = false;
   private lastJriverDiagnostic = "";
   private lastWmpDiagnostic = "";
+  private mediaMonkeyTimeouts = 0;
+  private mediaMonkeyRetryAt = 0;
 
   public initialize(): void {
     // Only an explicit lifecycle start can undo stop(). A late read from an
@@ -115,6 +118,9 @@ export class WindowsMediaBridge {
         if (!pending || pending.child !== child) return;
         clearTimeout(pending.timeout);
         this.pending.delete(response.requestId);
+        if (pending.command === "mediamonkey_status") {
+          this.mediaMonkeyTimeouts = 0;
+        }
         pending.resolve(response);
       } catch {
         // Ignore PowerShell diagnostics that are not bridge responses.
@@ -328,6 +334,7 @@ export class WindowsMediaBridge {
   }
 
   public async getMediaMonkeyStatus(): Promise<MediaMonkeyStatus | null> {
+    if (Date.now() < this.mediaMonkeyRetryAt) return null;
     const response = await this.readOnlyRequest({
       command: "mediamonkey_status",
     });
@@ -401,6 +408,15 @@ export class WindowsMediaBridge {
     if (child && !child.killed) child.kill();
   }
 
+  // Every timeout restarts the worker, so a MediaMonkey that stopped answering
+  // is asked less and less often: 30 s after the second timeout, up to 5 min.
+  private delayMediaMonkey(): void {
+    this.mediaMonkeyTimeouts++;
+    if (this.mediaMonkeyTimeouts < 2) return;
+    const delay = 30_000 * 2 ** (this.mediaMonkeyTimeouts - 2);
+    this.mediaMonkeyRetryAt = Date.now() + Math.min(delay, 300_000);
+  }
+
   private request(
     payload: Record<string, unknown>,
     timeoutMs = 2500,
@@ -414,9 +430,11 @@ export class WindowsMediaBridge {
     if (!child?.stdin.writable) return Promise.resolve({ ok: false });
 
     const requestId = ++this.requestId;
+    const command = String(payload.command);
     return new Promise((resolve) => {
       const timeout = setTimeout(() => {
         this.pending.delete(requestId);
+        if (command === "mediamonkey_status") this.delayMediaMonkey();
         resolve({ ok: false, error: "bridge_timeout" });
 
         // A legacy COM call (notably MediaMonkey after its process restarts)
@@ -426,13 +444,13 @@ export class WindowsMediaBridge {
         // currently running player through a fresh bridge.
         if (this.child === child) {
           console.warn(
-            `[WindowsMediaBridge] Recycling worker after ${String(payload.command)} timed out (${timeoutMs}ms).`,
+            `[WindowsMediaBridge] Recycling worker after ${command} timed out (${timeoutMs}ms).`,
           );
           this.handleStopped(child);
           if (!child.killed) child.kill();
         }
       }, timeoutMs);
-      this.pending.set(requestId, { child, resolve, timeout });
+      this.pending.set(requestId, { command, child, resolve, timeout });
       try {
         child.stdin.write(`${JSON.stringify({ ...payload, requestId })}\n`);
       } catch {

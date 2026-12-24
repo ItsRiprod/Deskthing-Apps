@@ -86,6 +86,7 @@ function fixture() {
     "setTimeout",
     "clearTimeout",
     "console",
+    "Date",
     code,
   )(
     (id) => {
@@ -105,6 +106,7 @@ function fixture() {
       info: (message) => logs.push(message),
       warn: (message) => logs.push(message),
     },
+    { now: () => now },
   );
   return {
     bridge: new module.exports.WindowsMediaBridge(),
@@ -440,4 +442,38 @@ test("a broken input pipe settles requests without retaining a failed worker", a
   const fresh = f.bridge.getCurrentSession();
   f.children[1].respond(0, { id: "firefox.exe", isPlaying: true });
   assert.equal((await fresh).id, "firefox.exe");
+});
+
+test("a MediaMonkey that stopped answering is asked less often, until it answers again", async () => {
+  const f = fixture();
+  const timeOut = async () => {
+    const read = f.bridge.getMediaMonkeyStatus();
+    await f.tick(2500);
+    assert.equal(await read, null);
+  };
+  await timeOut();
+  await timeOut();
+  assert.equal(f.children.length, 2);
+
+  assert.equal(await f.bridge.getMediaMonkeyStatus(), null);
+  await f.tick(29_000);
+  assert.equal(await f.bridge.getMediaMonkeyStatus(), null);
+  assert.equal(f.children.length, 2);
+
+  await f.tick(1_000);
+  await timeOut();
+  assert.equal(f.children.length, 3);
+  await f.tick(59_000);
+  assert.equal(await f.bridge.getMediaMonkeyStatus(), null);
+  assert.equal(f.children.length, 3);
+
+  await f.tick(1_000);
+  const read = f.bridge.getMediaMonkeyStatus();
+  f.children[3].respond(0, { id: "mm:1", title: "Song" });
+  assert.equal((await read).title, "Song");
+  await timeOut();
+  const next = f.bridge.getMediaMonkeyStatus();
+  assert.equal(f.children.length, 5);
+  f.children[4].respond(0, { id: "mm:1", title: "Song" });
+  assert.equal((await next).title, "Song");
 });
