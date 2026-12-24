@@ -1,14 +1,10 @@
-import { DeskThing } from '@deskthing/server';
 import { existsSync, mkdirSync, writeFile, readdirSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
-import { createWriteStream } from 'node:fs';
-import { pipeline } from 'node:stream';
-import { promisify } from 'node:util';
 import { fileExtension, imagesDir } from "./settings"
 import fs from 'node:fs/promises'
+import { fileURLToPath } from 'node:url';
 
-const pipelineAsync = promisify(pipeline);
-
+const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 export const saveImage = async (imageData: string, fileName: string): Promise<string | undefined> => {
     // Check if it's a URL - written by DannyTheHeretic (thank you)
     if (imageData.startsWith('http://') || imageData.startsWith('https://') || imageData.startsWith('file://')) {
@@ -36,26 +32,28 @@ const downloadImage = async (url: string, fileName: string): Promise<string | un
         }
 
         // Download from url
-        const response = await fetch(url);
+        const response = await fetch(url, { signal: AbortSignal.timeout(10_000) });
         if (!response.ok) {
             console.error(`Failed to fetch image: ${response.status} ${response.statusText}`); 
             return;
         }
-
-        
-        const filePath = join(imagesDir, `${fileName}.${fileExtension}`);
-        
-        // Get the response as a stream and save it
-        if (response.body) {
-            const fileStream = createWriteStream(filePath);
-            await pipelineAsync(response.body as any, fileStream);
-            
-            console.log(`Successfully downloaded image: ${fileName}.${fileExtension}`);
-            return `/resource/image/audio/${fileName}.${fileExtension}`;
-        } else {
-            console.error('No response body received');
+        const contentType = response.headers.get('content-type') || '';
+        const declaredLength = Number(response.headers.get('content-length') || 0);
+        if (!contentType.toLowerCase().startsWith('image/') || declaredLength > MAX_IMAGE_BYTES) {
+            console.error(`Refused image: ${contentType || 'no type'}, ${declaredLength} bytes`);
+            await response.body?.cancel();
             return;
         }
+        const data = Buffer.from(await response.arrayBuffer());
+        if (data.length > MAX_IMAGE_BYTES) {
+            console.error(`Refused image: ${data.length} bytes`);
+            return;
+        }
+
+        const filePath = join(imagesDir, `${fileName}.${fileExtension}`);
+        await fs.writeFile(filePath, data);
+        console.log(`Successfully downloaded image: ${fileName}.${fileExtension}`);
+        return `/resource/image/audio/${fileName}.${fileExtension}`;
         
     } catch (error) {
         console.error(`Failed to download image: ${error instanceof Error ? error.message : 'Unknown error'}`);
@@ -67,7 +65,16 @@ const downloadImage = async (url: string, fileName: string): Promise<string | un
 const handleLocalFile = async (fileUrl: string, fileName: string, imagesDir: string): Promise<string | undefined> => {
     try {
         // Convert file:// URL to local path
-        const localPath = fileUrl.replace('file://', '');
+        const localPath = fileURLToPath(fileUrl);
+        if (!/\.(?:jpe?g|png|gif|webp|bmp)$/i.test(localPath)) {
+            console.error('Refused local artwork that is not an image file');
+            return;
+        }
+        const info = await fs.stat(localPath).catch(() => undefined);
+        if (info && (!info.isFile() || info.size > MAX_IMAGE_BYTES)) {
+            console.error('Refused local artwork: not a file or too large');
+            return;
+        }
         
         // Check if local file exists
         if (!existsSync(localPath)) {
