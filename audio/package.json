@@ -9,6 +9,7 @@
     "dev:wrapper": "npx @deskthing/cli dev",
     "dev": "npx @deskthing/cli dev --vite",
     "build": "npx @deskthing/cli package",
+    "test": "node --test test/*.test.mjs",
     "setup": "node setup.js",
     "lint": "eslint .",
     "preview": "vite preview"

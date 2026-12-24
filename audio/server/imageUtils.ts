@@ -1,13 +1,64 @@
-import { DeskThing } from '@deskthing/server';
 import { existsSync, mkdirSync, writeFile, readdirSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
-import { createWriteStream } from 'node:fs';
-import { pipeline } from 'node:stream';
 import { promisify } from 'node:util';
 import { fileExtension, imagesDir } from "./settings"
 import fs from 'node:fs/promises'
+import { execFile } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { createHash } from 'node:crypto';
 
-const pipelineAsync = promisify(pipeline);
+const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+const executeFile = promisify(execFile);
+const localArtworkCache = new Map<string, {
+    result: Promise<string | undefined>;
+    expiresAt: number;
+}>();
+let localArtworkGeneration = 0;
+
+export function clearLocalArtworkCache(): void {
+    localArtworkGeneration++;
+    localArtworkCache.clear();
+}
+
+/** Extract only the exact playing file; stat changes invalidate both hits and misses. */
+export async function saveLocalArtwork(mediaPath: string, fileName: string): Promise<string | undefined> {
+    if (process.platform !== 'win32') return;
+    const generation = localArtworkGeneration;
+    let localPath: string;
+    try { localPath = mediaPath.startsWith('file:') ? fileURLToPath(mediaPath) : mediaPath; }
+    catch { return; }
+    if (!/^[a-z]:[\\/]/i.test(localPath) || /[\x00-\x1f]/.test(localPath)) return;
+    try {
+        const info = await fs.stat(localPath);
+        if (generation !== localArtworkGeneration || !info.isFile()) return;
+        const key = JSON.stringify([localPath, info.mtimeMs, info.size, fileName]);
+        const cached = localArtworkCache.get(key);
+        if (cached && Date.now() < cached.expiresAt) return cached.result;
+        const task = (async () => {
+            try {
+                const script = fileURLToPath(new URL('./localArtwork.ps1', import.meta.url));
+                const { stdout } = await executeFile('powershell.exe', [
+                    '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'RemoteSigned',
+                    '-File', script, '-MediaPath', localPath,
+                ], { windowsHide: true, timeout: 8000, maxBuffer: 6 * 1024 * 1024, encoding: 'utf8' });
+                const data: unknown = JSON.parse(stdout.trim());
+                if (generation !== localArtworkGeneration || typeof data !== 'string' ||
+                    !data.startsWith('data:image/png;base64,')) return;
+                const imageHash = createHash('sha256').update(data).digest('hex').slice(0, 12);
+                return await saveImage(data, `${fileName}-${imageHash}`);
+            } catch { return; }
+        })();
+        const entry = { result: task, expiresAt: Infinity };
+        localArtworkCache.set(key, entry);
+        void task.then((thumbnail) => {
+            // A timeout or temporarily unavailable decoder must recover without
+            // retrying native extraction on every progression update.
+            if (!thumbnail) entry.expiresAt = Date.now() + 60_000;
+        });
+        while (localArtworkCache.size > 32) localArtworkCache.delete(localArtworkCache.keys().next().value!);
+        return task;
+    } catch { return; }
+}
 
 export const saveImage = async (imageData: string, fileName: string): Promise<string | undefined> => {
     // Check if it's a URL - written by DannyTheHeretic (thank you)
@@ -36,26 +87,28 @@ const downloadImage = async (url: string, fileName: string): Promise<string | un
         }
 
         // Download from url
-        const response = await fetch(url);
+        const response = await fetch(url, { signal: AbortSignal.timeout(10_000) });
         if (!response.ok) {
             console.error(`Failed to fetch image: ${response.status} ${response.statusText}`); 
             return;
         }
-
-        
-        const filePath = join(imagesDir, `${fileName}.${fileExtension}`);
-        
-        // Get the response as a stream and save it
-        if (response.body) {
-            const fileStream = createWriteStream(filePath);
-            await pipelineAsync(response.body as any, fileStream);
-            
-            console.log(`Successfully downloaded image: ${fileName}.${fileExtension}`);
-            return `/resource/image/audio/${fileName}.${fileExtension}`;
-        } else {
-            console.error('No response body received');
+        const contentType = response.headers.get('content-type') || '';
+        const declaredLength = Number(response.headers.get('content-length') || 0);
+        if (!contentType.toLowerCase().startsWith('image/') || declaredLength > MAX_IMAGE_BYTES) {
+            console.error(`Refused image: ${contentType || 'no type'}, ${declaredLength} bytes`);
+            await response.body?.cancel();
             return;
         }
+        const data = Buffer.from(await response.arrayBuffer());
+        if (data.length > MAX_IMAGE_BYTES) {
+            console.error(`Refused image: ${data.length} bytes`);
+            return;
+        }
+
+        const filePath = join(imagesDir, `${fileName}.${fileExtension}`);
+        await fs.writeFile(filePath, data);
+        console.log(`Successfully downloaded image: ${fileName}.${fileExtension}`);
+        return `/resource/image/audio/${fileName}.${fileExtension}`;
         
     } catch (error) {
         console.error(`Failed to download image: ${error instanceof Error ? error.message : 'Unknown error'}`);
@@ -67,7 +120,16 @@ const downloadImage = async (url: string, fileName: string): Promise<string | un
 const handleLocalFile = async (fileUrl: string, fileName: string, imagesDir: string): Promise<string | undefined> => {
     try {
         // Convert file:// URL to local path
-        const localPath = fileUrl.replace('file://', '');
+        const localPath = fileURLToPath(fileUrl);
+        if (!/\.(?:jpe?g|png|gif|webp|bmp)$/i.test(localPath)) {
+            console.error('Refused local artwork that is not an image file');
+            return;
+        }
+        const info = await fs.stat(localPath).catch(() => undefined);
+        if (info && (!info.isFile() || info.size > MAX_IMAGE_BYTES)) {
+            console.error('Refused local artwork: not a file or too large');
+            return;
+        }
         
         // Check if local file exists
         if (!existsSync(localPath)) {

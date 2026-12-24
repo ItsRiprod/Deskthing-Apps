@@ -103,7 +103,7 @@ const App: React.FC = () => {
               className={`text-xl text-left font-light`}
               style={{ color: textColor }}
             >
-              {songData?.album || "Nothing"}
+              {songData?.album || ""}
             </p>
           )}
           {settings?.display?.value?.includes(DISPLAY_ITEMS.TITLE) && (
@@ -111,7 +111,7 @@ const App: React.FC = () => {
               className={`text-4xl text-left font-bold`}
               style={{ color: textColor }}
             >
-              {songData?.track_name || "Nothing"}
+              {songData?.track_name || ""}
             </p>
           )}
           {settings?.display?.value?.includes(DISPLAY_ITEMS.ARTISTS) && (
@@ -119,7 +119,7 @@ const App: React.FC = () => {
               className={`text-3xl text-left font-normal`}
               style={{ color: textColor }}
             >
-              {songData?.artist || "Nothing"}
+              {songData?.artist || ""}
             </p>
           )}
         </div>
