@@ -245,6 +245,11 @@ export class WindowsMediaBridge {
   public async getRunningLegacyPlayers(): Promise<string[]> {
     const response = await this.readOnlyRequest({ command: "running_players" });
     if (!response.ok || !Array.isArray(response.players)) return [];
+    // Once closed, MediaMonkey is asked again as soon as it is reopened.
+    if (!response.players.includes("mediamonkey")) {
+      this.mediaMonkeyTimeouts = 0;
+      this.mediaMonkeyRetryAt = 0;
+    }
     return response.players.filter((player): player is string =>
       ["jriver", "mediamonkey", "wmp"].includes(player),
     );

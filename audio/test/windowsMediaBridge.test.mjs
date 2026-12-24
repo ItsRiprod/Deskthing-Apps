@@ -477,3 +477,42 @@ test("a MediaMonkey that stopped answering is asked less often, until it answers
   f.children[4].respond(0, { id: "mm:1", title: "Song" });
   assert.equal((await next).title, "Song");
 });
+
+test("one timeout shared by two MediaMonkey reads counts once", async () => {
+  const f = fixture();
+  const reads = [
+    f.bridge.getMediaMonkeyStatus(),
+    f.bridge.getMediaMonkeyStatus(),
+  ];
+  await f.tick(2500);
+  assert.deepEqual(await Promise.all(reads), [null, null]);
+  const next = f.bridge.getMediaMonkeyStatus();
+  assert.equal(f.children.length, 2);
+  f.children[1].respond(0, { id: "mm:1", title: "Song" });
+  assert.equal((await next).title, "Song");
+});
+
+test("a MediaMonkey closed during the wait is asked again once reopened", async () => {
+  const f = fixture();
+  for (let i = 0; i < 2; i++) {
+    const read = f.bridge.getMediaMonkeyStatus();
+    await f.tick(2500);
+    assert.equal(await read, null);
+  }
+  const listPlayers = async (players) => {
+    const list = f.bridge.getRunningLegacyPlayers();
+    const child = f.children.at(-1);
+    child.respond(child.requests.length - 1, { players });
+    await list;
+  };
+  await listPlayers(["mediamonkey"]);
+  assert.equal(await f.bridge.getMediaMonkeyStatus(), null);
+  assert.equal(f.children.at(-1).requests.length, 1);
+
+  await listPlayers([]);
+  await listPlayers(["mediamonkey"]);
+  const read = f.bridge.getMediaMonkeyStatus();
+  const child = f.children.at(-1);
+  child.respond(child.requests.length - 1, { id: "mm:1", title: "Song" });
+  assert.equal((await read).title, "Song");
+});
