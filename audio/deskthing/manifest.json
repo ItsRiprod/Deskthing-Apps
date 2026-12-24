@@ -21,6 +21,7 @@
   "tags": [
     "audiosource"
   ],
+  "isAudioSource": true,
   "requiredVersions": {
     "server": ">=0.11.13",
     "client": ">=0.11.2"
